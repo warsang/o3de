@@ -1,0 +1,109 @@
+name: Manual CodeQL Scan - O3DE
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to scan'
+        required: false
+        default: 'development'
+
+jobs:
+  analyze:
+    name: Analyze with CodeQL
+    runs-on: ubuntu-22.04
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['cpp', 'python']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          lfs: true
+
+      - name: Install O3DE build dependencies
+        run: |
+          sudo apt-get update
+          # CMake from Kitware (O3DE requires ≥ 3.24)
+          sudo apt remove --purge cmake -y || true
+          sudo apt install -y software-properties-common apt-transport-https ca-certificates gnupg
+          sudo wget -O /usr/share/keyrings/kitware-archive-keyring.gpg https://apt.kitware.com/keys/kitware-archive-latest.asc
+          echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main' | sudo tee /etc/apt/sources.list.d/kitware.list
+          sudo apt update
+          sudo apt install -y cmake
+
+          # Core dependencies (matches official O3DE Linux requirements)
+          sudo apt install -y \
+            git-lfs \
+            clang \
+            libstdc++-12-dev \
+            ninja-build \
+            libglu1-mesa-dev \
+            libxcb-randr0-dev \
+            libxcb-xinerama0 \
+            libxcb-xinput0 \
+            libxcb-xinput-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libxcb-image0-dev \
+            libxcb-keysyms1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libcurl4-openssl-dev \
+            libpcre2-16-0 \
+            zlib1g-dev \
+            mesa-common-dev \
+            libssl-dev \
+            libunwind-dev \
+            libzstd-dev \
+            xxd
+
+      - name: Setup O3DE Python runtime
+        run: ./python/get_python.sh
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+
+      - name: Prepare 3rd-party packages directory
+        if: matrix.language == 'cpp'
+        run: mkdir -p $HOME/o3de-packages
+
+      - name: Configure CMake
+        if: matrix.language == 'cpp'
+        run: |
+          cmake -B build/linux -S . \
+            -G "Ninja Multi-Config" \
+            -DLY_3RDPARTY_PATH=$HOME/o3de-packages
+
+      - name: Build O3DE (Editor target for CodeQL trace)
+        if: matrix.language == 'cpp'
+        run: |
+          cmake --build build/linux \
+            --target Editor \
+            --config profile \
+            -j $(nproc) \
+            -- -k 5
+        # -k 5 = Ninja "keep going" after up to 5 errors (helps on CI)
+
+      # ─────────────────────────────────────────────────────────────
+      # ALTERNATIVE (much faster, simpler, but slightly less complete)
+      # Replace the three steps above (Prepare + Configure + Build) with this:
+      #
+      # - name: Autobuild (recommended for quick scans)
+      #   if: matrix.language == 'cpp'
+      #   uses: github/codeql-action/autobuild@v3
+      # ─────────────────────────────────────────────────────────────
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
