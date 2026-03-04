@@ -27,21 +27,17 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch }}
-          lfs: false
+          # lfs: true  ← already removed in previous version
 
-      - name: Install O3DE build dependencies
+      - name: Install O3DE build dependencies + latest CMake from Kitware
         run: |
           sudo apt-get update
-          # CMake from Kitware (O3DE requires ≥ 3.24)
-          sudo apt remove --purge cmake -y || true
-          sudo apt install -y software-properties-common apt-transport-https ca-certificates gnupg
-          sudo wget -O /usr/share/keyrings/kitware-archive-keyring.gpg https://apt.kitware.com/keys/kitware-archive-latest.asc
-          echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main' | sudo tee /etc/apt/sources.list.d/kitware.list
-          sudo apt update
-          sudo apt install -y cmake
 
-          # Core dependencies (matches official O3DE Linux requirements)
-          sudo apt install -y \
+          # All dependencies in ONE command (including tools needed for Kitware key)
+          sudo apt-get install -y \
+            ca-certificates \
+            gnupg \
+            wget \
             git-lfs \
             clang \
             libstdc++-12-dev \
@@ -66,6 +62,22 @@ jobs:
             libunwind-dev \
             libzstd-dev \
             xxd
+
+          # ───── Official Kitware CMake setup (2026 version) ─────
+          # Get signing key (dearmor step fixes your error)
+          test -f /usr/share/doc/kitware-archive-keyring/copyright || \
+            wget -O - https://apt.kitware.com/keys/kitware-archive-latest.asc 2>/dev/null | \
+            gpg --dearmor - | sudo tee /usr/share/keyrings/kitware-archive-keyring.gpg >/dev/null
+
+          # Add repository
+          echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main' | \
+            sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
+
+          sudo apt-get update
+
+          # Install CMake + the official keyring package (handles future key rotations)
+          test -f /usr/share/doc/kitware-archive-keyring/copyright || sudo rm -f /usr/share/keyrings/kitware-archive-keyring.gpg
+          sudo apt-get install -y cmake kitware-archive-keyring
 
       - name: Setup O3DE Python runtime
         run: ./python/get_python.sh
@@ -94,16 +106,6 @@ jobs:
             --config profile \
             -j $(nproc) \
             -- -k 5
-        # -k 5 = Ninja "keep going" after up to 5 errors (helps on CI)
-
-      # ─────────────────────────────────────────────────────────────
-      # ALTERNATIVE (much faster, simpler, but slightly less complete)
-      # Replace the three steps above (Prepare + Configure + Build) with this:
-      #
-      # - name: Autobuild (recommended for quick scans)
-      #   if: matrix.language == 'cpp'
-      #   uses: github/codeql-action/autobuild@v3
-      # ─────────────────────────────────────────────────────────────
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
